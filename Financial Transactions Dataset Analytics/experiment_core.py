@@ -83,6 +83,9 @@ class RunSettings:
     decision_threshold: float = 0.5
     bootstrap_n: int = 1000          # повторов бутстрепа для доверительного интервала PR-AUC
     latency_single_n: int = 300      # одиночных транзакций для замера задержки
+    shap: bool = True                # SHAP для основного варианта (tuned + full) на train и test
+    shap_legit_sample: int = 50_000  # легитимных операций в выборке для SHAP (весь фрод берётся целиком)
+    save_model: bool = True          # сохранять итоговую модель основного варианта (joblib)
     quick: bool = False              # быстрая проверка (результаты не для диплома)
     # Только основной вариант: подобранная конфигурация (tuned) + обучение на всём train (full).
     # Исходная конфигурация при этом оценивается на валидации как попытка 0 Optuna.
@@ -569,6 +572,171 @@ def feature_importance(model) -> pd.DataFrame:
     return df
 
 
+
+# =============================================================================
+# 7a. SHAP (TreeSHAP, встроенный в XGBoost)
+# =============================================================================
+
+def _clf_input(model, X: pd.DataFrame) -> pd.DataFrame:
+    """Вход классификатора: все шаги пайплайна, кроме модели (сэмплер при transform не применяется)."""
+    return model[:-1].transform(X)
+
+
+def shap_values(model, X: pd.DataFrame):
+    """
+    SHAP-значения XGBoost (точный TreeSHAP, pred_contribs=True), в единицах лог-шансов.
+    Сумма значений по признакам + базовое значение = логит предсказанной вероятности.
+    """
+    import xgboost as xgb
+    Xe = _clf_input(model, X)
+    booster = model.named_steps["clf"].get_booster()
+    contrib = booster.predict(xgb.DMatrix(Xe, enable_categorical=True), pred_contribs=True)
+    sv = pd.DataFrame(np.asarray(contrib)[:, :-1], columns=list(Xe.columns), index=X.index)
+    return Xe, sv, np.asarray(contrib)[:, -1]
+
+
+def _shap_sample(y: np.ndarray, n_legit: int, seed: int) -> np.ndarray:
+    """Весь фрод + случайная выборка легитимных операций (позиции строк, по возрастанию)."""
+    rng = np.random.default_rng(seed)
+    fraud = np.flatnonzero(y == 1)
+    legit = np.flatnonzero(y == 0)
+    legit = rng.choice(legit, size=min(n_legit, len(legit)), replace=False)
+    return np.sort(np.concatenate([fraud, legit]))
+
+
+def _shap_part_summary(sv: pd.DataFrame, y: np.ndarray, prevalence: float) -> pd.DataFrame:
+    fr = y == 1
+    a = sv.abs()
+    df = pd.DataFrame({
+        "mean_abs_shap_fraud": a[fr].mean(), "mean_abs_shap_legit": a[~fr].mean(),
+        "mean_shap_fraud": sv[fr].mean(), "mean_shap_legit": sv[~fr].mean(),
+    })
+    # Среднее по всем операциям с учётом реальной доли фрода (выборка стратифицирована)
+    df["mean_abs_shap_all"] = prevalence * df["mean_abs_shap_fraud"] + (1 - prevalence) * df["mean_abs_shap_legit"]
+    for c in ("mean_abs_shap_all", "mean_abs_shap_fraud"):
+        tot = df[c].sum()
+        df[c.replace("mean_abs_shap", "share")] = df[c] / tot if tot > 0 else 0.0
+    return df
+
+
+def _shap_by_category(Xe: pd.DataFrame, sv: pd.DataFrame, y: np.ndarray, min_n: int = 20) -> pd.DataFrame:
+    """Средний SHAP по значениям категориальных признаков: какие значения повышают / понижают риск."""
+    rows = []
+    for c in Xe.columns:
+        if not isinstance(Xe[c].dtype, pd.CategoricalDtype):
+            continue
+        d = pd.DataFrame({"value": Xe[c].astype("object").where(Xe[c].notna(), "(пропуск)").to_numpy(),
+                          "shap": sv[c].to_numpy(), "y": y})
+        g = d.groupby("value").agg(n=("shap", "size"), fraud=("y", "sum"), mean_shap=("shap", "mean"))
+        g = g[g["n"] >= min_n].reset_index()
+        g.insert(0, "feature", c)
+        rows.append(g)
+    if not rows:
+        return pd.DataFrame()
+    out = pd.concat(rows, ignore_index=True)
+    out["mean_shap"] = out["mean_shap"].round(4)
+    return out.sort_values(["feature", "mean_shap"], ascending=[True, False]).reset_index(drop=True)
+
+
+def _shap_examples(X: pd.DataFrame, sv: pd.DataFrame, base: np.ndarray, y: np.ndarray, p: np.ndarray,
+                   thr: float, n_each: int = 3, top: int = 5) -> pd.DataFrame:
+    """Локальные объяснения: верно найденный фрод, пропущенный фрод, ложные срабатывания."""
+    pos = np.arange(len(y))
+    kinds = [
+        ("найденный фрод (TP)", pos[(y == 1) & (p >= thr)], -p),
+        ("пропущенный фрод (FN)", pos[(y == 1) & (p < thr)], p),
+        ("ложное срабатывание (FP)", pos[(y == 0) & (p >= thr)], -p),
+    ]
+    rows = []
+    for kind, cand, key in kinds:
+        if len(cand) == 0:
+            continue
+        chosen = cand[np.argsort(key[cand], kind="mergesort")[:n_each]]
+        for k, i in enumerate(chosen, 1):
+            contrib = sv.iloc[i]
+            order = contrib.abs().sort_values(ascending=False).index[:top]
+            for r, f in enumerate(order, 1):
+                val = X.iloc[i][f] if f in X.columns else ""
+                if pd.isna(val):
+                    val = "(пропуск)"
+                rows.append({"type": kind, "example": k, "probability": round(float(p[i]), 4),
+                             "base_value": round(float(base[i]), 4), "rank": r, "feature": f,
+                             "value": val, "shap": round(float(contrib[f]), 4)})
+    return pd.DataFrame(rows)
+
+
+def plot_shap(table: pd.DataFrame, out_path: Path, top: int = 12) -> None:
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        return
+    t = table.copy()
+    t["key"] = t[["train_mean_abs_shap_fraud", "test_mean_abs_shap_fraud"]].max(axis=1)
+    t = t.sort_values("key", ascending=False).head(top)[::-1]
+    y = np.arange(len(t))
+    fig, ax = plt.subplots(figsize=(7.2, 0.42 * len(t) + 1.4))
+    ax.barh(y + 0.2, t["train_mean_abs_shap_fraud"], height=0.38, color="#257de0", label="train")
+    ax.barh(y - 0.2, t["test_mean_abs_shap_fraud"], height=0.38, color="#f47230", label="test")
+    ax.set_yticks(y)
+    ax.set_yticklabels(t.index)
+    ax.set_xlabel("Средний |SHAP| по мошенническим операциям, лог-шансы")
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    ax.grid(axis="x", color="#e7e7e7")
+    ax.set_axisbelow(True)
+    ax.legend(frameon=False, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2)
+    from matplotlib.ticker import FuncFormatter
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.2f}".replace(".", ",")))
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=300)
+    plt.close(fig)
+
+
+def shap_analysis(model, data, prob_test: np.ndarray, thr: float, s: RunSettings, out_dir, prefix: str) -> None:
+    """
+    SHAP на выборках из train и test (весь фрод + s.shap_legit_sample легитимных операций).
+    Файлы: <prefix>_shap_importance.csv (train и test рядом), <prefix>_shap_by_category.csv,
+    <prefix>_shap_examples_test.csv, <prefix>_shap_importance.png.
+    """
+    t0 = time.time()
+    parts, cats = {}, []
+    for part in ("train", "test"):
+        X, y = getattr(data, f"{part}_df"), getattr(data, f"y_{part}")
+        idx = _shap_sample(y, s.shap_legit_sample, s.random_state)
+        Xs, ys = X.iloc[idx], y[idx]
+        Xe, sv, base = shap_values(model, Xs)
+        parts[part] = _shap_part_summary(sv, ys, float(y.mean()))
+        cat = _shap_by_category(Xe, sv, ys)
+        if len(cat):
+            cat.insert(0, "part", part)
+            cats.append(cat)
+        if part == "test":
+            # Проверка: сумма SHAP + базовое значение должна давать логит предсказанной вероятности
+            p_shap = 1.0 / (1.0 + np.exp(-(sv.to_numpy().sum(axis=1) + base)))
+            err = float(np.max(np.abs(p_shap - prob_test[idx])))
+            log(f"    SHAP: проверка аддитивности на test — макс. отклонение вероятности {err:.2e}")
+            ex = _shap_examples(Xs, sv, base, ys, prob_test[idx], thr)
+            ex.to_csv(Path(out_dir) / f"{prefix}_shap_examples_test.csv", index=False, encoding="utf-8-sig")
+        log(f"    SHAP {part}: {len(ys):,} операций (фрод {int(ys.sum()):,}, легитимных {int((ys == 0).sum()):,})")
+    table = parts["train"].add_prefix("train_").join(parts["test"].add_prefix("test_"))
+    table = table.sort_values("train_mean_abs_shap_all", ascending=False)
+    table.insert(0, "rank_train", np.arange(1, len(table) + 1))
+    table.insert(1, "rank_test", table["test_mean_abs_shap_all"].rank(ascending=False, method="min").astype(int))
+    table.index.name = "feature"
+    table.round(5).to_csv(Path(out_dir) / f"{prefix}_shap_importance.csv", encoding="utf-8-sig")
+    if cats:
+        pd.concat(cats, ignore_index=True).to_csv(Path(out_dir) / f"{prefix}_shap_by_category.csv",
+                                                  index=False, encoding="utf-8-sig")
+    plot_shap(table, Path(out_dir) / f"{prefix}_shap_importance.png")
+    for part in ("train", "test"):
+        top = table.sort_values(f"{part}_mean_abs_shap_all", ascending=False).head(5)
+        log(f"    SHAP {part}, топ-5 (средний |SHAP| по всем операциям): " + ", ".join(
+            f"{f} {v:.3f}" for f, v in top[f"{part}_mean_abs_shap_all"].items()))
+    log(f"    [SHAP: {time.time() - t0:.0f} с]")
+
+
 def finalize(cfg, variant, params, cv, data, s, out_dir, last_slice, last_period, prefix=None):
     """Порог по OOF; обучение (window / full); единственная оценка на test."""
     thr, f1_val = best_f1_threshold(cv["oof_y"], cv["oof_p"])
@@ -656,6 +824,18 @@ def finalize(cfg, variant, params, cv, data, s, out_dir, last_slice, last_period
             "Single latency p95, ms": round(lat["p95_ms"], 3),
             "Params": json.dumps(params, ensure_ascii=False),
         })
+        if variant == "tuned" and how == "full":          # основной вариант
+            pfx = prefix or cfg.name
+            if s.save_model:
+                import joblib
+                joblib.dump(model, Path(out_dir) / f"{pfx}_model_{key}.joblib")
+                model.named_steps["clf"].get_booster().save_model(str(Path(out_dir) / f"{pfx}_model_{key}.json"))
+                log(f"    модель сохранена: {pfx}_model_{key}.joblib (+ .json)")
+            if s.shap:
+                try:
+                    shap_analysis(model, data, prob, thr, s, out_dir, pfx)
+                except Exception as e:   # SHAP не должен ломать эксперимент
+                    log(f"    [ВНИМАНИЕ] SHAP не рассчитан: {e}")
         del model
     return rows, probs, monthly, groups
 
