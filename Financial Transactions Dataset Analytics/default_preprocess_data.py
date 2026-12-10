@@ -110,6 +110,13 @@ def _log(msg: str = "") -> None:
     print(msg, flush=True)
 
 
+def read_transactions(path: str, extra_cols=()) -> pd.DataFrame:
+    """Чтение transactions_data.csv: нужные столбцы и экономные типы."""
+    cols = list(TRANSACTION_USECOLS) + [c for c in extra_cols if c not in TRANSACTION_USECOLS]
+    return pd.read_csv(path, usecols=cols,
+                       dtype={"use_chip": "category", "merchant_state": "category", "errors": "string"})
+
+
 def _money_to_float(s: pd.Series) -> pd.Series:
     """'$1,234.50' / '$-77.00' -> float. Пропуски остаются NaN."""
     return pd.to_numeric(s.astype("string").str.replace(r"[\$,]", "", regex=True), errors="coerce").astype(float)
@@ -120,17 +127,20 @@ def _money_to_float(s: pd.Series) -> pd.Series:
 # =============================================================================
 
 def load_and_merge(transactions_path: str, users_path: str, cards_path: str,
-                   mcc_path: str, labels_path: str) -> tuple[pd.DataFrame, dict]:
+                   mcc_path: str, labels_path: str,
+                   transactions: pd.DataFrame | None = None) -> tuple[pd.DataFrame, dict]:
     """
     Ключи: transactions.client_id -> users.id, transactions.card_id -> cards.id.
     Метки присоединяются по transactions.id; транзакции без метки отбрасываются.
     Небольшие таблицы users и cards очищаются ДО объединения.
+    transactions — уже прочитанная таблица транзакций (столбцы TRANSACTION_USECOLS); если не
+    задана, читается из transactions_path.
     """
     _log("[STEP 1] Загрузка и объединение файлов...")
     t0 = time.time()
 
-    transactions = pd.read_csv(transactions_path, usecols=TRANSACTION_USECOLS,
-                               dtype={"use_chip": "category", "merchant_state": "category", "errors": "string"})
+    if transactions is None:
+        transactions = read_transactions(transactions_path)
     users = pd.read_csv(users_path)
     cards = pd.read_csv(cards_path)
     with open(mcc_path, "r", encoding="utf-8") as f:
@@ -194,7 +204,7 @@ def load_and_merge(transactions_path: str, users_path: str, cards_path: str,
 # 3. ОЧИСТКА (преобразования без обучения на данных)
 # =============================================================================
 
-def preprocess(df: pd.DataFrame) -> pd.DataFrame:
+def preprocess(df: pd.DataFrame, extra=()) -> pd.DataFrame:
     """amount -> float; errors -> 7 индикаторов; дата — только для разбиения; 31 признак."""
     _log("\n[STEP 2] Очистка данных...")
 
@@ -228,7 +238,7 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
     if df["_date_for_split"].isna().any():
         raise ValueError("Есть нераспознанные даты транзакций")
 
-    keep = ["_date_for_split", "is_fraud"] + COMMON_FEATURES
+    keep = ["_date_for_split", "is_fraud"] + COMMON_FEATURES + [c for c in extra if c not in COMMON_FEATURES]
     missing = [c for c in keep if c not in df.columns]
     if missing:
         raise KeyError(f"Нет ожидаемых столбцов: {missing}")
@@ -583,8 +593,10 @@ def dataset_exists(dataset_dir) -> bool:
     return all((d / f"{s}.parquet").exists() or (d / f"{s}.csv.gz").exists() for s in ("train", "test"))
 
 
-def load_prepared_data(dataset_dir: str) -> PreparedData:
-    """Читает сохранённый общий датасет без повторной предобработки."""
+def load_prepared_data(dataset_dir: str, features: list | None = None) -> PreparedData:
+    """Читает сохранённый датасет без повторной предобработки. features — состав признаков
+    (по умолчанию 31 признак общего датасета; для эксперимента с FE — свой список)."""
+    features = list(features) if features is not None else list(COMMON_FEATURES)
     d = Path(dataset_dir)
 
     def read(split):
@@ -597,9 +609,9 @@ def load_prepared_data(dataset_dir: str) -> PreparedData:
         else:
             raise FileNotFoundError(f"В {d} нет {split}.parquet / {split}.csv.gz "
                                     f"(датасет не создан или создан старой версией предобработки)")
-        missing = [c for c in COMMON_FEATURES if c not in df.columns]
+        missing = [c for c in features if c not in df.columns]
         if missing:
-            raise KeyError(f"В {split} нет столбцов общего датасета: {missing}")
+            raise KeyError(f"В {split} ({d}) нет столбцов: {missing}")
         return df
 
     tr, te = read("train"), read("test")
@@ -617,9 +629,10 @@ def load_prepared_data(dataset_dir: str) -> PreparedData:
         pass
     _log(f"[INFO] Датасет прочитан из {d}: train {tr.shape}, test {te.shape}")
     return PreparedData(
-        train_df=tr[COMMON_FEATURES], test_df=te[COMMON_FEATURES],
+        train_df=tr[features], test_df=te[features],
         y_train=tr["is_fraud"].to_numpy(dtype=np.int8), y_test=te["is_fraud"].to_numpy(dtype=np.int8),
         dates_train=tr["date"].to_numpy(), dates_test=te["date"].to_numpy(), mcc_codes=mcc_codes,
+        feature_names=features,
     )
 
 

@@ -25,7 +25,7 @@ train_stage3.py
     т.к. учитывает TN, которых очень много. PR-AUC (Average Precision)
     фокусируется только на классе фрода и более информативен.
 
-Подбор порога классификации (методологически честная версия):
+Threshold Search классификации (методологически честная версия):
     Метрики Precision/Recall/F1 при пороге 0.5 сильно вводят в заблуждение
     при экстремальном дисбалансе классов (см. baseline: RF Precision=1.0
     при Recall=0.02, несмотря на PR-AUC=0.56 -- модель хорошая, порог плохой).
@@ -95,7 +95,7 @@ from default_preprocess_data import load_and_merge, preprocess, time_split
 RANDOM_STATE       = 42    # фиксируем seed для воспроизводимости
 CV_FOLDS           = 5     # количество фолдов TimeSeriesSplit
 TEST_CUTOFF_YEAR   = 2018  # граница train/test по времени
-THRESHOLDS_PATH    = "../results/Подбор порога/optimal_thresholds.json"  # куда сохраняем/откуда читаем пороги
+THRESHOLDS_PATH    = "../results/NIR/Threshold Search/optimal_thresholds.json"  # куда сохраняем/откуда читаем пороги
 
 
 # =============================================================================

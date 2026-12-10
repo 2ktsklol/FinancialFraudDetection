@@ -171,9 +171,9 @@ class XGBEncoder(BaseEstimator, TransformerMixin):
         17 числовых (float32), 7 errors (int8), 7 категориальных (category
         с фиксированным при fit набором категорий).
 
-    Работает и с расширенным набором признаков (эксперименты с FE): все столбцы,
-    которых нет в общем датасете, передаются дальше как есть; категориальными
-    считаются признаки из CATEGORICAL_FEATURES и столбцы типа category.
+    Работает с любым набором признаков (эксперименты с FE): состав фиксируется при fit;
+    категориальными считаются признаки из CATEGORICAL_FEATURES и столбцы типа category,
+    индикаторы errors приводятся к int8, остальные признаки — к float32 (пропуски сохраняются).
     """
 
     def __init__(self, verbose: bool = False):
@@ -181,13 +181,15 @@ class XGBEncoder(BaseEstimator, TransformerMixin):
 
     def _check(self, X) -> None:
         if not isinstance(X, pd.DataFrame):
-            raise TypeError("XGBEncoder ожидает pandas.DataFrame с признаками общего датасета")
-        missing = [c for c in COMMON_FEATURES if c not in X.columns]
-        if missing:
-            raise KeyError(f"XGBEncoder: нет столбцов общего датасета: {missing}")
+            raise TypeError("XGBEncoder ожидает pandas.DataFrame с признаками")
+        if hasattr(self, "feature_names_"):
+            missing = [c for c in self.feature_names_ if c not in X.columns]
+            if missing:
+                raise KeyError(f"XGBEncoder: нет столбцов, которые были при обучении: {missing}")
 
     def fit(self, X: pd.DataFrame, y=None):
-        self._check(X)
+        if not isinstance(X, pd.DataFrame):
+            raise TypeError("XGBEncoder ожидает pandas.DataFrame с признаками")
         self.feature_names_ = list(X.columns)
         self.categorical_ = [c for c in X.columns
                              if c in CATEGORICAL_FEATURES or isinstance(X[c].dtype, pd.CategoricalDtype)]

@@ -60,7 +60,7 @@ from xgboost import XGBClassifier
 from default_preprocess_data import (
     DATASET_VERSION, PreparedData, _default_dataset_dir, dataset_exists, load_prepared_data, prepare_data,
 )
-from model_encoders import XGBEncoder
+from model_encoders import FEATURE_BLOCKS, XGBEncoder
 
 
 # =============================================================================
@@ -111,6 +111,10 @@ class ExperimentConfig:
     # Дополнительные гиперпараметры для подбора (например, параметры SMOTE): trial -> dict
     suggest_extra: Callable[["optuna.Trial"], dict] | None = None
     default_extra: dict = field(default_factory=dict)
+    # Загрузчик данных (s, dataset_dir, rebuild) -> PreparedData; None — общий датасет (эксп. 1)
+    data_loader: Callable | None = None
+    # Эксперимент для парного сравнения основного варианта (tuned + full), например "exp1"
+    compare_to: str | None = None
 
 
 def log(msg: str = "") -> None:
@@ -121,14 +125,19 @@ def log(msg: str = "") -> None:
 # 2. ДАННЫЕ
 # =============================================================================
 
-def load_data(s: RunSettings, dataset_dir: Path | None = None, rebuild: bool = False) -> PreparedData:
-    """Читает общий датасет текущей версии; если его нет (или rebuild) — выполняет предобработку."""
-    d = Path(dataset_dir) if dataset_dir else _default_dataset_dir()
-    if rebuild or not dataset_exists(d):
-        log(f"[INFO] Выполняется стандартная предобработка, датасет будет сохранён в {d}")
-        data = prepare_data(s.test_cutoff_year, dataset_dir=str(d))
+def load_data(s: RunSettings, dataset_dir: Path | None = None, rebuild: bool = False,
+              loader: Callable | None = None) -> PreparedData:
+    """Читает датасет эксперимента (по умолчанию — общий); если его нет (или rebuild) — создаёт."""
+    if loader is not None:
+        data = loader(s, dataset_dir, rebuild)
+        d = Path(getattr(data, "dataset_dir", "") or "")
     else:
-        data = load_prepared_data(str(d))
+        d = Path(dataset_dir) if dataset_dir else _default_dataset_dir()
+        if rebuild or not dataset_exists(d):
+            log(f"[INFO] Выполняется стандартная предобработка, датасет будет сохранён в {d}")
+            data = prepare_data(s.test_cutoff_year, dataset_dir=str(d))
+        else:
+            data = load_prepared_data(str(d))
     tr_max, te_min = pd.Timestamp(data.dates_train.max()), pd.Timestamp(data.dates_test.min())
     if tr_max.year >= s.test_cutoff_year or te_min.year < s.test_cutoff_year:
         raise SystemExit(f"Граница train/test в датасете ({tr_max.date()} / {te_min.date()}) не совпадает "
@@ -665,6 +674,18 @@ def _shap_examples(X: pd.DataFrame, sv: pd.DataFrame, base: np.ndarray, y: np.nd
     return pd.DataFrame(rows)
 
 
+def _save_figure(fig, path) -> None:
+    """Сохраняет рисунок; ошибка записи (например, файл открыт в другой программе) не прерывает эксперимент."""
+    import matplotlib.pyplot as plt
+    try:
+        fig.savefig(path, dpi=300)
+    except OSError as e:
+        log(f"  [ВНИМАНИЕ] рисунок не сохранён ({Path(path).name}): {e}. "
+            f"Возможно, файл открыт в другой программе — закройте его; остальные результаты сохранены")
+    finally:
+        plt.close(fig)
+
+
 def plot_shap(table: pd.DataFrame, out_path: Path, top: int = 12) -> None:
     try:
         import matplotlib
@@ -690,8 +711,7 @@ def plot_shap(table: pd.DataFrame, out_path: Path, top: int = 12) -> None:
     from matplotlib.ticker import FuncFormatter
     ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.2f}".replace(".", ",")))
     fig.tight_layout()
-    fig.savefig(out_path, dpi=300)
-    plt.close(fig)
+    _save_figure(fig, out_path)
 
 
 def shap_analysis(model, data, prob_test: np.ndarray, thr: float, s: RunSettings, out_dir, prefix: str) -> None:
@@ -725,7 +745,14 @@ def shap_analysis(model, data, prob_test: np.ndarray, thr: float, s: RunSettings
     table.insert(0, "rank_train", np.arange(1, len(table) + 1))
     table.insert(1, "rank_test", table["test_mean_abs_shap_all"].rank(ascending=False, method="min").astype(int))
     table.index.name = "feature"
+    table.insert(2, "block", [FEATURE_BLOCKS.get(f, "") for f in table.index])
     table.round(5).to_csv(Path(out_dir) / f"{prefix}_shap_importance.csv", encoding="utf-8-sig")
+    share_cols = ["train_share_all", "train_share_fraud", "test_share_all", "test_share_fraud"]
+    blocks = table.groupby("block")[share_cols].sum().sort_values("train_share_all", ascending=False)
+    blocks.round(4).to_csv(Path(out_dir) / f"{prefix}_shap_blocks.csv", encoding="utf-8-sig")
+    log("    SHAP по блокам признаков (доля среднего |SHAP|, train все / train фрод / test фрод): " + "; ".join(
+        f"{b} {r['train_share_all']:.1%} / {r['train_share_fraud']:.1%} / {r['test_share_fraud']:.1%}"
+        for b, r in blocks.iterrows()))
     if cats:
         pd.concat(cats, ignore_index=True).to_csv(Path(out_dir) / f"{prefix}_shap_by_category.csv",
                                                   index=False, encoding="utf-8-sig")
@@ -871,12 +898,127 @@ def plot_stability(cfg, cv_df: pd.DataFrame, monthly_df: pd.DataFrame, out_dir, 
     ax.legend()
     fig.suptitle(cfg.title)
     fig.tight_layout()
-    fig.savefig(Path(out_dir) / f"{prefix or cfg.name}_stability.png", dpi=130)
-    plt.close(fig)
+    _save_figure(fig, Path(out_dir) / f"{prefix or cfg.name}_stability.png")
 
 
 # =============================================================================
-# 9. ПОЛНЫЙ ЦИКЛ ЭКСПЕРИМЕНТА
+# 9. ПАРНОЕ СРАВНЕНИЕ С БАЗОВЫМ ЭКСПЕРИМЕНТОМ
+# =============================================================================
+
+def _first_existing(d: Path, names) -> Path | None:
+    return next((d / n for n in names if (d / n).exists()), None)
+
+
+def compare_with_base(cfg, s: RunSettings, result_root, out_dir: Path, pfx: str,
+                      fold_table: pd.DataFrame, data, prob_test: np.ndarray, thr: float) -> None:
+    """
+    Сравнение основного варианта (tuned + full) с тем же вариантом базового эксперимента:
+    1) валидация — разности метрик по тем же 15 окнам и критерий Уилкоксона (парный);
+    2) test — разность PR-AUC с 95% ДИ по парному бутстрепу (одинаковые веса для обеих
+       моделей), метрики при собственных порогах моделей, PR-AUC по месяцам.
+    """
+    base = cfg.compare_to
+    bdir = Path(result_root) / (f"{base}_{DATASET_VERSION}" + ("_quick" if s.quick else ""))
+    log(f"\n[СРАВНЕНИЕ] {cfg.name} против {base} (основной вариант tuned + full), результаты {base}: {bdir}")
+    f_folds = _first_existing(bdir, [f"{base}_main_cv_fold_metrics.csv", f"{base}_cv_fold_metrics.csv"])
+    f_probs = _first_existing(bdir, [f"{base}_main_test_probs.npz", f"{base}_test_probs.npz"])
+    f_res = _first_existing(bdir, [f"{base}_main_results.csv", f"{base}_results.csv"])
+    if f_folds is None or f_probs is None or f_res is None:
+        log(f"  [ВНИМАНИЕ] нет результатов {base} в {bdir} — сравнение пропущено. "
+            f"Запустите {base} в том же режиме (--quick / полный), затем повторите")
+        return
+    names = {"pr_auc": "PR-AUC", "precision@thr": "Precision (порог)", "recall@thr": "Recall (порог)",
+             "f1@thr": "F1 (порог)"}
+
+    # --- 1. Валидация: те же окна ---
+    b = pd.read_csv(f_folds)
+    b = b[(b["variant"] == "tuned") & pd.to_numeric(b["fold"], errors="coerce").notna()].copy()
+    n = fold_table[pd.to_numeric(fold_table["fold"], errors="coerce").notna()].copy()
+    b["fold"], n["fold"] = b["fold"].astype(int), n["fold"].astype(int)
+    m = n.merge(b, on="fold", suffixes=("_new", "_base"))
+    if len(m) != len(n) or not (m["fraud_val_new"].astype(int) == m["fraud_val_base"].astype(int)).all():
+        log("  [ВНИМАНИЕ] проверочные окна экспериментов не совпадают — сравнение по фолдам пропущено")
+    else:
+        try:
+            from scipy.stats import wilcoxon
+        except ImportError:
+            wilcoxon = None
+        per_fold = m[["fold", "val_period_new", "fraud_val_new"]].rename(
+            columns={"val_period_new": "val_period", "fraud_val_new": "fraud_val"})
+        summary = []
+        for c, title in names.items():
+            nv, bv = m[f"{c}_new"].astype(float), m[f"{c}_base"].astype(float)
+            d = nv - bv
+            per_fold[f"{c}_{base}"], per_fold[f"{c}_{cfg.name}"], per_fold[f"{c}_diff"] = bv, nv, d.round(4)
+            pval = np.nan
+            if wilcoxon is not None and (d != 0).any():
+                pval = float(wilcoxon(nv, bv, alternative="two-sided").pvalue)
+            summary.append({"metric": title, f"{base} mean": round(bv.mean(), 4), f"{base} std": round(bv.std(ddof=0), 4),
+                            f"{cfg.name} mean": round(nv.mean(), 4), f"{cfg.name} std": round(nv.std(ddof=0), 4),
+                            "diff mean": round(d.mean(), 4), "diff median": round(d.median(), 4),
+                            "folds better": int((d > 0).sum()), "folds worse": int((d < 0).sum()),
+                            "Wilcoxon p": round(pval, 4) if pval == pval else np.nan})
+        per_fold.to_csv(out_dir / f"{pfx}_vs_{base}_folds.csv", index=False, encoding="utf-8-sig")
+        sm = pd.DataFrame(summary)
+        sm.to_csv(out_dir / f"{pfx}_vs_{base}_validation.csv", index=False, encoding="utf-8-sig")
+        log(f"  Валидация ({len(m)} окон; разность = {cfg.name} − {base}; критерий Уилкоксона, парный):")
+        for _, r in sm.iterrows():
+            log(f"    {r['metric']:<18} {r[f'{base} mean']:.4f} -> {r[f'{cfg.name} mean']:.4f}  "
+                f"разность {r['diff mean']:+.4f} (медиана {r['diff median']:+.4f}); лучше в {r['folds better']}, "
+                f"хуже в {r['folds worse']} окнах; p = {r['Wilcoxon p']}")
+
+    # --- 2. Test: те же операции ---
+    z = np.load(f_probs)
+    same = (len(z["y_test"]) == len(data.y_test) and np.array_equal(z["y_test"], data.y_test)
+            and np.array_equal(z["dates_test"], data.dates_test.astype("datetime64[s]").astype(np.int64)))
+    if not same or "tuned_full" not in z.files:
+        log("  [ВНИМАНИЕ] тестовые выборки экспериментов не совпадают (или нет варианта tuned_full) — "
+            "сравнение на test пропущено")
+        return
+    pb = z["tuned_full"].astype(np.float32)
+    if "thr_tuned" in z.files:                     # точный порог (файлы, сохранённые новой версией)
+        thr_b = float(z["thr_tuned"])
+    else:                                          # порог из сводной таблицы (округлён до 4 знаков)
+        rb = pd.read_csv(f_res)
+        rb = rb[(rb["Variant"] == "tuned") & (rb["Train"] == "full")]
+        thr_b = float(rb["Threshold (val)"].iloc[0]) if len(rb) else 0.5
+    fa_b, fa_n = FastAP(data.y_test, pb), FastAP(data.y_test, prob_test)
+    ap_b, ap_n = fa_b.score(), fa_n.score()
+    rng = np.random.default_rng(s.random_state)
+    diffs, vb, vn = [], [], []
+    for _ in range(s.bootstrap_n):
+        w = rng.poisson(1.0, len(data.y_test)).astype(np.float32)
+        x, y = fa_b.score(w), fa_n.score(w)
+        vb.append(x); vn.append(y); diffs.append(y - x)
+    diffs = np.asarray(diffs)
+    lo, hi = np.nanpercentile(diffs, [2.5, 97.5])
+    p_boot = float(min(1.0, 2 * min(np.nanmean(diffs <= 0), np.nanmean(diffs >= 0))))
+    rows = [{"metric": "PR-AUC", base: round(ap_b, 4), cfg.name: round(ap_n, 4), "diff": round(ap_n - ap_b, 4),
+             "diff CI low": round(float(lo), 4), "diff CI high": round(float(hi), 4), "bootstrap p": round(p_boot, 4)}]
+    mb, mn = threshold_metrics(data.y_test, pb, thr_b), threshold_metrics(data.y_test, prob_test, thr)
+    rows.append({"metric": "Порог (из валидации)", base: round(thr_b, 4), cfg.name: round(thr, 4)})
+    for k, title in (("precision", "Precision (порог)"), ("recall", "Recall (порог)"), ("f1", "F1 (порог)"),
+                     ("tp", "TP"), ("fp", "FP"), ("fn", "FN")):
+        rows.append({"metric": title, base: round(mb[k], 4), cfg.name: round(mn[k], 4),
+                     "diff": round(mn[k] - mb[k], 4)})
+    tt = pd.DataFrame(rows)
+    tt.to_csv(out_dir / f"{pfx}_vs_{base}_test.csv", index=False, encoding="utf-8-sig")
+    mon = monthly_pr_auc(data.y_test, pb, data.dates_test)[["month", "n", "fraud", "pr_auc"]].rename(
+        columns={"pr_auc": f"pr_auc_{base}"})
+    mon[f"pr_auc_{cfg.name}"] = monthly_pr_auc(data.y_test, prob_test, data.dates_test)["pr_auc"].to_numpy()
+    mon["diff"] = mon[f"pr_auc_{cfg.name}"] - mon[f"pr_auc_{base}"]
+    mon.round(4).to_csv(out_dir / f"{pfx}_vs_{base}_test_monthly.csv", index=False, encoding="utf-8-sig")
+    log(f"  Test: PR-AUC {ap_b:.4f} -> {ap_n:.4f}, разность {ap_n - ap_b:+.4f} "
+        f"(95% ДИ парного бутстрепа {lo:+.4f}…{hi:+.4f}, p = {p_boot:.4f})")
+    log(f"        при собственных порогах: P {mb['precision']:.4f} -> {mn['precision']:.4f}, "
+        f"R {mb['recall']:.4f} -> {mn['recall']:.4f}, F1 {mb['f1']:.4f} -> {mn['f1']:.4f}; "
+        f"TP {mb['tp']:,} -> {mn['tp']:,}, FP {mb['fp']:,} -> {mn['fp']:,}")
+    log(f"        по месяцам: PR-AUC выше в {int((mon['diff'] > 0).sum())} из {mon['diff'].notna().sum()} месяцев, "
+        f"средняя разность {mon['diff'].mean():+.4f}")
+
+
+# =============================================================================
+# 10. ПОЛНЫЙ ЦИКЛ ЭКСПЕРИМЕНТА
 # =============================================================================
 
 def run_experiment(cfg: ExperimentConfig, s: RunSettings, result_root: str,
@@ -894,7 +1036,8 @@ def run_experiment(cfg: ExperimentConfig, s: RunSettings, result_root: str,
     log(f"  {cfg.title}")
     log("=" * 78)
 
-    data = load_data(s, dataset_dir, rebuild)
+    data = load_data(s, dataset_dir, rebuild, loader=cfg.data_loader)
+    log(f"[DATA] датасет: {data.dataset_dir} | признаков: {data.train_df.shape[1]}")
     if s.quick:
         subsample_quick(data, s)
         log("[QUICK] быстрая проверка: 10% train, 20% test — результаты НЕ для диплома")
@@ -985,9 +1128,17 @@ def run_experiment(cfg: ExperimentConfig, s: RunSettings, result_root: str,
     if by_state:
         pd.concat(by_state, ignore_index=True).to_csv(out_dir / f"{pfx}_test_by_merchant_state.csv",
                                                       index=False, encoding="utf-8-sig")
-    np.savez_compressed(out_dir / f"{pfx}_test_probs.npz", y_test=data.y_test,
+    thr_tuned, _ = best_f1_threshold(cv_tun["oof_y"], cv_tun["oof_p"])
+    np.savez_compressed(out_dir / f"{pfx}_test_probs.npz", y_test=data.y_test, thr_tuned=np.float64(thr_tuned),
                         dates_test=data.dates_test.astype("datetime64[s]").astype(np.int64), **probs)
     plot_stability(cfg, cv_df, mon_df, out_dir, pfx)
+    if cfg.compare_to:
+        try:
+            thr_main, _ = best_f1_threshold(cv_tun["oof_y"], cv_tun["oof_p"])
+            compare_with_base(cfg, s, result_root, out_dir, pfx, fold_tables["tuned"], data,
+                              probs["tuned_full"], thr_main)
+        except Exception as e:      # сравнение не должно обесценить уже сохранённые результаты
+            log(f"  [ВНИМАНИЕ] сравнение с {cfg.compare_to} не выполнено: {type(e).__name__}: {e}")
 
     cols = ["Main", "Variant", "Train", "CV PR-AUC mean", "CV PR-AUC std", "Test PR-AUC", "Test PR-AUC CI low",
             "Test PR-AUC CI high", "Monthly PR-AUC mean", "Monthly PR-AUC std", "F1@0.5",

@@ -1,0 +1,122 @@
+==============================================================================
+  Эксперимент 2: XGBoost с инженерией признаков, без SMOTE
+==============================================================================
+[INFO] Датасет прочитан из C:\data\Financial Transactions Dataset Analytics\original\dataset_v3_fe: train (4270102, 43), test (1711938, 43)
+[DATA] датасет: C:\data\Financial Transactions Dataset Analytics\original\dataset_v3_fe | признаков: 41
+[DATA] train 4,270,102 (фрод 10,343, 0.2422%) | test 1,711,938 (фрод 2,989, 0.1746%)
+[CV] скользящее окно 12 → 3 мес., шаг 3: фолдов 15; обучение ~908,422 строк (фрод ~2,242), проверка: фрод от 142 до 941
+[CV] последнее окно train (финальное обучение 'window'): 2016-03 — 2017-12, 938,824 строк, фрод 2,102
+[MODE] только основной вариант: подобранная конфигурация + обучение на всём train (исходная конфигурация оценивается на валидации как попытка 0 Optuna)
+
+[B] Подбор гиперпараметров (Optuna, 30 попыток). Попытки с большим числом деревьев дольше, неудачные останавливаются досрочно.
+  Попытка 0 — параметры по умолчанию (точка отсчёта для подбора)
+
+  [HPO] study exp2_v3_xgb_w12-3-3: попыток всего 30, уже выполнено 0, осталось 30
+    попытка   0: PR-AUC(cv) = 0.6894 ± 0.1740 [123 с]  {n_estimators=100, max_depth=6, learning_rate=0.1, subsample=1, colsample_bytree=1, min_child_weight=1, reg_lambda=1, gamma=0, scale_pos_weight=412, max_cat_threshold=64}
+    попытка   1: PR-AUC(cv) = 0.7309 ± 0.1679 [191 с]  {n_estimators=250, max_depth=10, learning_rate=0.145, subsample=0.799, colsample_bytree=0.494, min_child_weight=1.84, reg_lambda=0.0149, gamma=4.33, scale_pos_weight=37.3, max_cat_threshold=28}
+    попытка   2: PR-AUC(cv) = 0.7109 ± 0.1685 [130 с]  {n_estimators=100, max_depth=10, learning_rate=0.191, subsample=0.606, colsample_bytree=0.509, min_child_weight=2.05, reg_lambda=0.0818, gamma=2.62, scale_pos_weight=13.5, max_cat_threshold=8}
+    попытка   3: PR-AUC(cv) = 0.6373 ± 0.1742 [273 с]  {n_estimators=350, max_depth=4, learning_rate=0.0441, subsample=0.683, colsample_bytree=0.674, min_child_weight=21.6, reg_lambda=0.0397, gamma=2.57, scale_pos_weight=35.4, max_cat_threshold=4}
+    попытка   4: PR-AUC(cv) = 0.6914 ± 0.1688 [274 с]  {n_estimators=350, max_depth=4, learning_rate=0.0239, subsample=0.974, colsample_bytree=0.979, min_child_weight=23.6, reg_lambda=0.082, gamma=0.488, scale_pos_weight=61.5, max_cat_threshold=13}
+    попытка   5: остановлена pruner'ом после фолда 4 (PR-AUC 0.3383)
+    попытка   6: остановлена pruner'ом после фолда 4 (PR-AUC 0.3204)
+    попытка   7: PR-AUC(cv) = 0.7246 ± 0.1601 [159 с]  {n_estimators=250, max_depth=5, learning_rate=0.189, subsample=0.678, colsample_bytree=0.569, min_child_weight=8.36, reg_lambda=0.0265, gamma=4.01, scale_pos_weight=1.57, max_cat_threshold=62}
+    попытка   8: остановлена pruner'ом после фолда 4 (PR-AUC 0.4550)
+    попытка   9: PR-AUC(cv) = 0.7105 ± 0.1727 [563 с]  {n_estimators=450, max_depth=7, learning_rate=0.049, subsample=0.532, colsample_bytree=0.587, min_child_weight=3.57, reg_lambda=1.54, gamma=3.19, scale_pos_weight=209, max_cat_threshold=14}
+    попытка  10: PR-AUC(cv) = 0.7306 ± 0.1683 [173 с]  {n_estimators=200, max_depth=7, learning_rate=0.226, subsample=0.966, colsample_bytree=0.465, min_child_weight=3.56, reg_lambda=0.0103, gamma=1.7, scale_pos_weight=36.6, max_cat_threshold=53}
+    попытка  11: остановлена pruner'ом после фолда 4 (PR-AUC 0.4662)
+    попытка  12: PR-AUC(cv) = 0.7281 ± 0.1688 [152 с]  {n_estimators=200, max_depth=7, learning_rate=0.204, subsample=0.813, colsample_bytree=0.549, min_child_weight=1.86, reg_lambda=0.0316, gamma=4.62, scale_pos_weight=12.9, max_cat_threshold=15}
+    попытка  13: PR-AUC(cv) = 0.7364 ± 0.1678 [312 с]  {n_estimators=250, max_depth=8, learning_rate=0.113, subsample=0.968, colsample_bytree=0.437, min_child_weight=1.87, reg_lambda=0.0151, gamma=0.185, scale_pos_weight=239, max_cat_threshold=33}
+    попытка  14: PR-AUC(cv) = 0.7341 ± 0.1681 [228 с]  {n_estimators=250, max_depth=9, learning_rate=0.152, subsample=0.911, colsample_bytree=0.496, min_child_weight=1.05, reg_lambda=0.114, gamma=1.66, scale_pos_weight=88.5, max_cat_threshold=34}
+    попытка  15: остановлена pruner'ом после фолда 5 (PR-AUC 0.5850)
+    попытка  16: PR-AUC(cv) = 0.7317 ± 0.1684 [293 с]  {n_estimators=250, max_depth=7, learning_rate=0.172, subsample=0.889, colsample_bytree=0.446, min_child_weight=1.04, reg_lambda=0.0113, gamma=0.0737, scale_pos_weight=164, max_cat_threshold=60}
+    попытка  17: PR-AUC(cv) = 0.7387 ± 0.1677 [319 с]  {n_estimators=300, max_depth=9, learning_rate=0.106, subsample=0.973, colsample_bytree=0.423, min_child_weight=1.08, reg_lambda=0.0808, gamma=0.942, scale_pos_weight=107, max_cat_threshold=47}
+    попытка  18: PR-AUC(cv) = 0.7405 ± 0.1678 [351 с]  {n_estimators=250, max_depth=10, learning_rate=0.0931, subsample=0.902, colsample_bytree=0.477, min_child_weight=2.87, reg_lambda=0.0225, gamma=0.211, scale_pos_weight=58.1, max_cat_threshold=17}
+    попытка  19: PR-AUC(cv) = 0.7326 ± 0.1680 [317 с]  {n_estimators=250, max_depth=8, learning_rate=0.108, subsample=0.956, colsample_bytree=0.405, min_child_weight=3.35, reg_lambda=0.251, gamma=0.815, scale_pos_weight=159, max_cat_threshold=23}
+    попытка  20: PR-AUC(cv) = 0.7459 ± 0.1668 [363 с]  {n_estimators=400, max_depth=10, learning_rate=0.0769, subsample=0.935, colsample_bytree=0.499, min_child_weight=1.27, reg_lambda=0.0591, gamma=0.972, scale_pos_weight=21.8, max_cat_threshold=33}
+    попытка  21: PR-AUC(cv) = 0.7395 ± 0.1685 [382 с]  {n_estimators=400, max_depth=10, learning_rate=0.0849, subsample=0.943, colsample_bytree=0.42, min_child_weight=2.05, reg_lambda=0.013, gamma=1.21, scale_pos_weight=107, max_cat_threshold=19}
+    попытка  22: PR-AUC(cv) = 0.7437 ± 0.1667 [439 с]  {n_estimators=450, max_depth=10, learning_rate=0.0689, subsample=0.918, colsample_bytree=0.465, min_child_weight=4.09, reg_lambda=0.0122, gamma=1.44, scale_pos_weight=77, max_cat_threshold=26}
+    попытка  23: PR-AUC(cv) = 0.7347 ± 0.1692 [374 с]  {n_estimators=500, max_depth=10, learning_rate=0.112, subsample=0.789, colsample_bytree=0.562, min_child_weight=3.04, reg_lambda=0.0199, gamma=1.35, scale_pos_weight=70.1, max_cat_threshold=20}
+    попытка  24: PR-AUC(cv) = 0.7389 ± 0.1640 [274 с]  {n_estimators=400, max_depth=9, learning_rate=0.153, subsample=0.885, colsample_bytree=0.454, min_child_weight=1.69, reg_lambda=0.0775, gamma=0.993, scale_pos_weight=15.9, max_cat_threshold=37}
+    попытка  25: PR-AUC(cv) = 0.7477 ± 0.1675 [451 с]  {n_estimators=450, max_depth=9, learning_rate=0.0815, subsample=0.909, colsample_bytree=0.497, min_child_weight=3.12, reg_lambda=0.0212, gamma=0.879, scale_pos_weight=84.6, max_cat_threshold=59}
+    попытка  26: PR-AUC(cv) = 0.7379 ± 0.1668 [446 с]  {n_estimators=500, max_depth=9, learning_rate=0.0926, subsample=0.796, colsample_bytree=0.419, min_child_weight=2.78, reg_lambda=0.0159, gamma=1.29, scale_pos_weight=55.3, max_cat_threshold=41}
+    попытка  27: PR-AUC(cv) = 0.7499 ± 0.1663 [495 с]  {n_estimators=450, max_depth=10, learning_rate=0.0557, subsample=0.931, colsample_bytree=0.621, min_child_weight=5.46, reg_lambda=0.024, gamma=1.5, scale_pos_weight=95.5, max_cat_threshold=52}
+    попытка  28: PR-AUC(cv) = 0.7405 ± 0.1669 [557 с]  {n_estimators=350, max_depth=10, learning_rate=0.0471, subsample=0.909, colsample_bytree=0.448, min_child_weight=1.57, reg_lambda=0.0665, gamma=0.725, scale_pos_weight=48.7, max_cat_threshold=34}
+    попытка  29: PR-AUC(cv) = 0.7427 ± 0.1680 [526 с]  {n_estimators=450, max_depth=10, learning_rate=0.0531, subsample=0.969, colsample_bytree=0.525, min_child_weight=1.33, reg_lambda=0.0227, gamma=1.86, scale_pos_weight=145, max_cat_threshold=59}
+
+  Исходная конфигурация (попытка 0): PR-AUC(cv) = 0.6894
+
+  Лучшая попытка 27: PR-AUC(cv) = 0.7499; параметры: {n_estimators=450, max_depth=10, learning_rate=0.0557, subsample=0.931, colsample_bytree=0.621, min_child_weight=5.46, reg_lambda=0.024, gamma=1.5, scale_pos_weight=95.5, max_cat_threshold=52}
+  Повторная кросс-валидация лучшей конфигурации (out-of-fold предсказания для порога):
+    фолд  1: train 2010-01 — 2010-12 (831,529; фрод 2,573) | val 2011-01 — 2012-02 (214,055; фрод 274) | PR-AUC 0.5330 [22 с]
+    фолд  2: train 2010-04 — 2012-02 (845,522; фрод 2,220) | val 2012-03 — 2012-05 (221,950; фрод 376) | PR-AUC 0.5424 [27 с]
+    фолд  3: train 2010-07 — 2012-05 (861,839; фрод 1,903) | val 2012-06 — 2012-08 (224,686; фрод 310) | PR-AUC 0.6410 [30 с]
+    фолд  4: train 2010-10 — 2012-08 (873,932; фрод 1,547) | val 2013-02 — 2013-07 (223,452; фрод 142) | PR-AUC 0.5842 [32 с]
+    фолд  5: train 2011-01 — 2013-07 (884,143; фрод 1,102) | val 2013-08 — 2013-10 (230,348; фрод 770) | PR-AUC 0.8370 [32 с]
+    фолд  6: train 2012-03 — 2013-10 (900,436; фрод 1,598) | val 2013-11 — 2014-01 (229,936; фрод 613) | PR-AUC 0.8917 [33 с]
+    фолд  7: train 2012-06 — 2014-01 (908,422; фрод 1,835) | val 2014-02 — 2014-04 (222,428; фрод 476) | PR-AUC 0.9151 [33 с]
+    фолд  8: train 2013-02 — 2014-04 (906,164; фрод 2,001) | val 2015-03 — 2015-05 (233,729; фрод 433) | PR-AUC 0.7738 [30 с]
+    фолд  9: train 2013-08 — 2015-05 (916,441; фрод 2,292) | val 2015-06 — 2015-08 (235,922; фрод 723) | PR-AUC 0.8587 [31 с]
+    фолд 10: train 2013-11 — 2015-08 (922,015; фрод 2,245) | val 2015-09 — 2015-11 (232,142; фрод 610) | PR-AUC 0.8678 [32 с]
+    фолд 11: train 2014-02 — 2015-11 (924,221; фрод 2,242) | val 2015-12 — 2016-02 (231,101; фрод 941) | PR-AUC 0.8633 [33 с]
+    фолд 12: train 2015-03 — 2016-02 (932,894; фрод 2,707) | val 2016-03 — 2016-05 (234,309; фрод 656) | PR-AUC 0.8531 [36 с]
+    фолд 13: train 2015-06 — 2016-05 (933,474; фрод 2,930) | val 2016-06 — 2016-08 (235,641; фрод 579) | PR-AUC 0.8580 [38 с]
+    фолд 14: train 2015-09 — 2016-08 (933,193; фрод 2,786) | val 2016-09 — 2016-11 (232,652; фрод 574) | PR-AUC 0.8717 [39 с]
+    фолд 15: train 2015-12 — 2016-11 (933,703; фрод 2,750) | val 2016-12 — 2017-12 (236,222; фрод 293) | PR-AUC 0.3575 [38 с]
+  CV PR-AUC = 0.7499 ± 0.1663
+
+  [tuned] метрики на проверочных окнах (порог из OOF = 0.621):
+    фолд   PR-AUC  |  P@0.5   R@0.5  F1@0.5 |  P@thr   R@thr  F1@thr
+    1      0.5330  | 0.6601  0.4891  0.5618 | 0.7288  0.4708  0.5721
+    2      0.5424  | 0.7644  0.4574  0.5724 | 0.8168  0.4388  0.5709
+    3      0.6410  | 0.8216  0.5645  0.6692 | 0.8830  0.5355  0.6667
+    4      0.5842  | 0.6944  0.5282  0.6000 | 0.8022  0.5141  0.6266
+    5      0.8370  | 0.9429  0.6649  0.7799 | 0.9626  0.6351  0.7653
+    6      0.8917  | 0.9280  0.7781  0.8465 | 0.9426  0.7504  0.8356
+    7      0.9151  | 0.9180  0.8235  0.8682 | 0.9525  0.8004  0.8699
+    8      0.7738  | 0.8455  0.6952  0.7630 | 0.8981  0.6721  0.7688
+    9      0.8587  | 0.8975  0.7386  0.8103 | 0.9242  0.7248  0.8124
+    10     0.8678  | 0.8822  0.7738  0.8245 | 0.9098  0.7607  0.8286
+    11     0.8633  | 0.9152  0.7109  0.8002 | 0.9379  0.6897  0.7949
+    12     0.8531  | 0.8773  0.7409  0.8033 | 0.9019  0.7149  0.7976
+    13     0.8580  | 0.7877  0.7945  0.7911 | 0.8440  0.7755  0.8083
+    14     0.8717  | 0.8166  0.8066  0.8116 | 0.8615  0.7909  0.8247
+    15     0.3575  | 0.4717  0.3413  0.3960 | 0.5904  0.3345  0.4270
+    mean   0.7499  | 0.8149  0.6605  0.7265 | 0.8638  0.6405  0.7313
+    std    0.1663  | 0.1227  0.1433  0.1310 | 0.0957  0.1412  0.1240
+    OOF (все окна) 0.7933  | 0.8516  0.6978  0.7671 | 0.8929  0.6771  0.7702
+
+  [tuned] порог по out-of-fold предсказаниям: 0.6208 (F1 на валидации 0.7702)
+  [ВНИМАНИЕ] категории, которых не было при обучении (станут пропуском): {'merchant_state': 102}
+  [tuned | обучение: full, 2010-01 — 2017-12, 4,270,102 строк, фрод 10,343]
+    TEST PR-AUC = 0.8304 (95% ДИ 0.8192–0.8425) | ROC-AUC = 0.9992
+    порог 0,5:   P=0.7268 R=0.7896 F1=0.7569 (TP 2,360, FP 887, FN 629)
+    порог 0.621: P=0.8034 R=0.7424 F1=0.7717 (TP 2,219, FP 543, FN 770)
+    PR-AUC по месяцам test: среднее 0.8239, ст. откл. 0.0697, мин. 0.6159 (2019-09), макс. 0.9270
+    фрод по merchant_state (порог 0.621): Italy: найдено 74% из 2,889, ONLINE: найдено 76% из 85, OH: найдено 80% из 15
+    обучение 238 с | предсказание test 7.7 с (4.51 мкс/транзакция) | одиночная транзакция: p50 9.05 мс, p95 9.83 мс
+    модель сохранена: exp2_main_model_tuned_full.joblib (+ .json)
+    SHAP train: 60,343 операций (фрод 10,343, легитимных 50,000)
+    SHAP: проверка аддитивности на test — макс. отклонение вероятности 1.73e-06
+    SHAP test: 52,989 операций (фрод 2,989, легитимных 50,000)
+    SHAP по блокам признаков (доля среднего |SHAP|, train все / train фрод / test фрод): История 32.8% / 43.3% / 23.6%; Мерчант 31.6% / 28.8% / 48.2%; Транзакция 17.7% / 14.8% / 9.5%; Карта 6.4% / 5.4% / 7.3%; Клиент: финансы 6.0% / 4.3% / 5.5%; Клиент: демография 2.7% / 1.5% / 2.2%; Клиент: местоположение 2.7% / 1.7% / 3.5%; Ошибки при проведении операции 0.1% / 0.2% / 0.2%
+    SHAP train, топ-5 (средний |SHAP| по всем операциям): mcc 2.342, merchant_state 1.527, is_new_state 1.465, use_chip 0.979, is_new_merchant 0.942
+    SHAP test, топ-5 (средний |SHAP| по всем операциям): mcc 2.327, merchant_state 1.522, is_new_state 1.446, use_chip 1.122, is_new_merchant 0.978
+    [SHAP: 433 с]
+
+[СРАВНЕНИЕ] exp2 против exp1 (основной вариант tuned + full), результаты exp1: C:\data\Financial Transactions Dataset Analytics\original\progonOne\exp1_v3
+  Валидация (15 окон; разность = exp2 − exp1; критерий Уилкоксона, парный):
+    PR-AUC             0.6222 -> 0.7499  разность +0.1276 (медиана +0.1518); лучше в 15, хуже в 0 окнах; p = 0.0001
+    Precision (порог)  0.8495 -> 0.8638  разность +0.0142 (медиана +0.0103); лучше в 9, хуже в 6 окнах; p = 0.1876
+    Recall (порог)     0.5278 -> 0.6405  разность +0.1127 (медиана +0.1148); лучше в 14, хуже в 1 окнах; p = 0.0002
+    F1 (порог)         0.6488 -> 0.7313  разность +0.0825 (медиана +0.0885); лучше в 13, хуже в 2 окнах; p = 0.0003
+  Test: PR-AUC 0.8225 -> 0.8304, разность +0.0079 (95% ДИ парного бутстрепа -0.0030…+0.0196, p = 0.1380)
+        при собственных порогах: P 0.8291 -> 0.8034, R 0.6705 -> 0.7424, F1 0.7414 -> 0.7717; TP 2,004 -> 2,219, FP 413 -> 543
+        по месяцам: PR-AUC выше в 13 из 22 месяцев, средняя разность +0.0035
+
+==============================================================================
+  СВОДНАЯ ТАБЛИЦА — Эксперимент 2: XGBoost с инженерией признаков, без SMOTE  (Main = основной вариант: tuned + full)
+==============================================================================
+ Main Variant Train  CV PR-AUC mean  CV PR-AUC std  Test PR-AUC  Test PR-AUC CI low  Test PR-AUC CI high  Monthly PR-AUC mean  Monthly PR-AUC std  F1@0.5  Threshold (val)  Val P@thr  Val R@thr  Val F1@thr  P@thr  R@thr  F1@thr  Fit time, s  Single latency p50, ms
+ True   tuned  full          0.7499         0.1663       0.8304              0.8192               0.8425               0.8239              0.0697  0.7569           0.6208     0.8929     0.6771      0.7702 0.8034 0.7424  0.7717        237.5                   9.052
+==============================================================================
+[INFO] Результаты: C:\data\Financial Transactions Dataset Analytics\original\progonOne\exp2_v3  [всего 164.7 мин]
