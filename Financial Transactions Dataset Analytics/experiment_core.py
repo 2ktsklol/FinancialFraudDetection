@@ -115,6 +115,12 @@ class ExperimentConfig:
     data_loader: Callable | None = None
     # Эксперимент для парного сравнения основного варианта (tuned + full), например "exp1"
     compare_to: str | None = None
+    # Гиперпараметры, которые не подбираются и одинаковы во всех попытках
+    # (эксп. 3–4: {"scale_pos_weight": 1.0} — дисбаланс компенсирует только SMOTE)
+    fixed_params: dict = field(default_factory=dict)
+    # Метка варианта в имени study Optuna (эксп. 3–4: метод и пропорция SMOTE), чтобы попытки
+    # разных вариантов не смешивались в одной базе
+    study_tag: str = ""
 
 
 def log(msg: str = "") -> None:
@@ -266,12 +272,15 @@ def suggest_params(cfg: ExperimentConfig, trial: "optuna.Trial", spw_max: float)
         "min_child_weight": trial.suggest_float("min_child_weight", 1.0, 50.0, log=True),
         "reg_lambda": trial.suggest_float("reg_lambda", 1e-2, 10.0, log=True),
         "gamma": trial.suggest_float("gamma", 0.0, 5.0),
-        "scale_pos_weight": trial.suggest_float("scale_pos_weight", 1.0, spw_max, log=True),
-        # Максимум категорий в одной ветви разбиения (влияет на mcc, 109 кодов)
-        "max_cat_threshold": trial.suggest_int("max_cat_threshold", 4, 64, log=True),
     }
+    # Порядок запросов к Optuna сохранён как в эксп. 1–2 (воспроизводимость TPE при том же seed)
+    if "scale_pos_weight" not in cfg.fixed_params:
+        params["scale_pos_weight"] = trial.suggest_float("scale_pos_weight", 1.0, spw_max, log=True)
+    # Максимум категорий в одной ветви разбиения (влияет на mcc, 109 кодов)
+    params["max_cat_threshold"] = trial.suggest_int("max_cat_threshold", 4, 64, log=True)
     if cfg.suggest_extra:
         params.update(cfg.suggest_extra(trial))
+    params.update(cfg.fixed_params)
     return params
 
 
@@ -333,7 +342,8 @@ def cross_validate(cfg, params, X, y, wins, s, trial=None, collect_oof=False, ve
 
 def run_hpo(cfg, X, y, wins, s, out_dir, spw_max):
     optuna.logging.set_verbosity(optuna.logging.WARNING)
-    study_name = f"{cfg.name}_{DATASET_VERSION}_xgb_w{s.window_train}-{s.window_val}-{s.window_step}"
+    study_name = f"{cfg.name}_{DATASET_VERSION}_xgb_w{s.window_train}-{s.window_val}-{s.window_step}" \
+        + (f"_{cfg.study_tag}" if cfg.study_tag else "")
     sampler = optuna.samplers.TPESampler(seed=s.random_state)
     pruner = optuna.pruners.MedianPruner(n_startup_trials=s.pruner_startup, n_warmup_steps=s.pruner_warmup)
     db = Path(out_dir) / f"optuna_{cfg.name}.db"
@@ -352,6 +362,8 @@ def run_hpo(cfg, X, y, wins, s, out_dir, spw_max):
                       "min_child_weight": 1.0, "reg_lambda": 1.0, "gamma": 0.0})
         if cfg.default_extra:
             start.update(cfg.default_extra)
+        for k in cfg.fixed_params:          # фиксированные параметры не входят в пространство поиска
+            start.pop(k, None)
         study.enqueue_trial(start)
         log("  Попытка 0 — параметры по умолчанию (точка отсчёта для подбора)")
     done = len([t for t in study.trials if t.state in states])
@@ -587,8 +599,13 @@ def feature_importance(model) -> pd.DataFrame:
 # =============================================================================
 
 def _clf_input(model, X: pd.DataFrame) -> pd.DataFrame:
-    """Вход классификатора: все шаги пайплайна, кроме модели (сэмплер при transform не применяется)."""
-    return model[:-1].transform(X)
+    """Вход классификатора: все шаги пайплайна, кроме модели; сэмплер (SMOTE) пропускается —
+    интерпретируются только реальные операции."""
+    for _, step in model.steps[:-1]:
+        if hasattr(step, "fit_resample"):
+            continue
+        X = step.transform(X)
+    return X
 
 
 def shap_values(model, X: pd.DataFrame):
@@ -1058,7 +1075,7 @@ def run_experiment(cfg: ExperimentConfig, s: RunSettings, result_root: str,
     spw_max = float((data.y_train == 0).sum() / max((data.y_train == 1).sum(), 1))
     settings = {"experiment": cfg.name, "title": cfg.title, **asdict(s),
                 "dataset_dir": getattr(data, "dataset_dir", ""), "n_folds": len(wins),
-                "last_window": last_period, "default_params": {**DEFAULT_PARAMS, **cfg.default_extra},
+                "last_window": last_period, "default_params": {**DEFAULT_PARAMS, **cfg.default_extra, **cfg.fixed_params},
                 "n_rows": {"train": int(len(data.y_train)), "test": int(len(data.y_test))},
                 "n_fraud": {"train": int(data.y_train.sum()), "test": int(data.y_test.sum())},
                 "scale_pos_weight_max": spw_max}
@@ -1066,7 +1083,7 @@ def run_experiment(cfg: ExperimentConfig, s: RunSettings, result_root: str,
                                                      encoding="utf-8")
     rows, probs, cv_rows, monthly, by_state = [], {}, [], [], []
     fold_tables = {}
-    default_params = {**DEFAULT_PARAMS, **cfg.default_extra}
+    default_params = {**DEFAULT_PARAMS, **cfg.default_extra, **cfg.fixed_params}
     if s.main_only:
         log("[MODE] только основной вариант: подобранная конфигурация + обучение на всём train "
             "(исходная конфигурация оценивается на валидации как попытка 0 Optuna)")
